@@ -24,8 +24,11 @@ import ytm
 load_dotenv()
 logger = logging.getLogger("radio_gorka")
 
-PLAYLIST_ID = os.getenv("playlist_id", "PLJhSTAItRjxJl8f9mcHenCKVotPkSDFVB")
-SITE_URL = os.getenv("site_url", "https://radiogorka.pl")
+# Bez domyślnej playlisty: kopia .env.example nie może po cichu wskazywać na playlistę radia.
+# Puste playlist_id wyłącza tylko akcje na playliście (patrz _playlist_id()).
+PLAYLIST_ID = os.getenv("playlist_id", "").strip()
+# Puste site_url: ekran /ekran pokazuje w kodzie QR adres, pod którym sam jest otwarty.
+SITE_URL = os.getenv("site_url", "").strip()
 HISTORY_SYNC_INTERVAL_S = int(os.getenv("history_sync_interval", 60))
 
 _allowed = os.getenv("allowed_origins", "")
@@ -37,6 +40,8 @@ ALLOWED_ORIGINS = [o.strip() for o in _allowed.split(",") if o.strip()] or [
 @asynccontextmanager
 async def lifespan(app):
     db.init_db()
+    if not PLAYLIST_ID:
+        logger.warning("playlist_id nie jest ustawione: zatwierdzanie próśb nie zadziała (patrz .env.example)")
     task = asyncio.create_task(_history_sync_loop())
     try:
         yield
@@ -154,7 +159,18 @@ _LOGIN_FAIL_LIMIT_USER = int(os.getenv("login_fail_limit_user", 100))
 _GORKA_RATE_LIMIT_IP = int(os.getenv("gorka_rate_limit_ip", 30))
 _GORKA_FAIL_LIMIT = int(os.getenv("gorka_fail_limit", 5))
 _GORKA_FAIL_LIMIT_USER = int(os.getenv("gorka_fail_limit_user", 20))
-# Best-effort in-memory limiter; not shared across workers/restarts.
+# Jak działa limiter:
+# - _rate_state trzyma dla każdej pary (bucket, klucz) kolejkę znaczników czasu ostatnich zapytań
+#   (okno przesuwne). bucket to rodzaj akcji ("search", "vote", "login_fail"...), klucz to
+#   "voter:<id>" albo "ip:<adres>", więc limity różnych akcji się nie sumują.
+# - rate_limit(): z sesją ucznia liczymy per przeglądarka (_RATE_LIMIT), bez niej per IP
+#   (_RATE_LIMIT_IP, wyższy, bo cała szkoła ma zwykle jedno IP). rate_limit_ip() dokłada limit
+#   per IP niezależny od tokenu, bo nowy token ucznia może założyć każdy.
+# - Wszystko jest w pamięci jednego procesu: restart zeruje liczniki, a przy N workerach uvicorna
+#   każdy ma własne, więc realny limit rośnie N razy. Pętla synchronizacji historii też startuje
+#   w każdym workerze osobno, dlatego na produkcji uruchamiamy jeden worker.
+# - Za reverse proxy request.client.host to adres proxy, chyba że uvicorn działa z
+#   --proxy-headers i --forwarded-allow-ips (patrz README). Inaczej wszyscy dzielą jeden licznik.
 _rate_state = defaultdict(deque)
 # Endpointy synchroniczne działają w puli wątków, a sprzątanie iteruje po słowniku.
 _rate_lock = threading.Lock()
@@ -240,6 +256,13 @@ _ARTIST_SPLIT = re.compile(r"\s*(?:,|&|\bfeat\.?|\bft\.?)\s*", re.IGNORECASE)
 
 
 def _artist_blocked(artist, blocked):
+    """Czy wykonawca (albo któryś ze współwykonawców) jest na blockliście.
+
+    Pole artist z YouTube bywa listą: "A, B & C feat. D". Dzielimy je po przecinku, "&",
+    "feat." i "ft." i porównujemy każde imię dokładnie (małe litery, bez spacji na brzegach)
+    z wpisami blocklisty. To NIE jest dopasowanie podciągu: wpis "Ed" nie blokuje "Ed Sheeran".
+    Cały, niepodzielony napis też jest sprawdzany, na wypadek nazw zawierających "&".
+    """
     if not artist or not blocked:
         return False
     names = {part.strip().lower() for part in _ARTIST_SPLIT.split(artist) if part.strip()}
@@ -247,7 +270,18 @@ def _artist_blocked(artist, blocked):
 
 
 def _describe(state, artist, duration, settings, blocked_artists):
-    """Co uczeń może zrobić z danym utworem w wynikach wyszukiwania."""
+    """Co uczeń może zrobić z danym utworem w wynikach wyszukiwania.
+
+    state pochodzi ze store.video_states(). Zwracane pole "state" to kontrakt z frontendem
+    (Home.vue, STATE_LABELS i przyciski):
+      new               można zaproponować,
+      queued            już jest otwarta propozycja (pending/approved), przycisk głosu,
+      played_recently   grane w ciągu replay_cooldown_days,
+      rejected_recently odrzucone w ostatniej dobie,
+      blocked           utwór albo wykonawca na blockliście,
+      too_long          dłuższe niż max_duration_s.
+    Kolejność warunków jest taka sama jak sprawdzeń w suggest(). Nowy stan trzeba dodać po obu stronach.
+    """
     if state["blocked"] or _artist_blocked(artist, blocked_artists):
         return {"state": "blocked"}
     if state["open"]:
@@ -306,7 +340,19 @@ def _fetch_song(video_id):
     return details.get("title") or video_id, artist, duration
 
 
+def _playlist_id():
+    """playlist_id z .env albo czytelny błąd 503, gdy go nie ustawiono."""
+    if not PLAYLIST_ID:
+        raise HTTPException(
+            status_code=503,
+            detail="Brak playlist_id w konfiguracji backendu (backend/.env), akcje na playliście są wyłączone",
+        )
+    return PLAYLIST_ID
+
+
 def _try_remove_from_playlist(video_id):
+    if not PLAYLIST_ID:
+        return False
     try:
         ytm.remove_from_playlist(PLAYLIST_ID, video_id)
         return True
@@ -378,6 +424,14 @@ def search(query: str, request: Request, voter=Depends(optional_voter)):
 
 @app.post("/api/suggestions")
 def suggest(data: SuggestionIn, request: Request, voter=Depends(require_voter)):
+    """Nowa propozycja albo głos, jeśli utwór już czeka w kolejce.
+
+    Kolejność sprawdzeń: zamknięte prośby, utwór na blockliście, już otwarty (wtedy głos zamiast
+    duplikatu), grany niedawno, odrzucony niedawno, dzienny limit. Dopiero potem pytamy YouTube
+    o tytuł i długość (najwolniejszy krok, więc na końcu), sprawdzamy długość i wykonawcę z
+    blocklisty, a na koniec wstawiamy wiersz. Dzienny limit jest sprawdzany jeszcze raz w
+    transakcji insert_suggestion(), bo równoległe zapytania mogły przejść pierwsze sprawdzenie.
+    """
     rate_limit(request, "suggest", voter)
     rate_limit_ip(request, "actions", _RATE_LIMIT_IP_ACTIONS)
     settings = store.get_settings()
@@ -421,7 +475,9 @@ def suggest(data: SuggestionIn, request: Request, voter=Depends(require_voter)):
             detail=f"Wykorzystano dzienny limit propozycji ({limit}). Nadal możesz głosować na kolejkę.",
         )
     except pymysql.IntegrityError:
-        # Ktoś dodał ten sam utwór w tej samej chwili, więc liczymy to jako głos.
+        # Ktoś dodał ten sam utwór w tej samej chwili: między video_states() a INSERT druga
+        # propozycja zajęła unikalny indeks open_video_id (schema.sql). Zamiast błędu liczymy
+        # to jako głos na tamtą propozycję.
         state = store.video_states([video_id], voter["id"], settings["replay_cooldown_days"])[video_id]
         if state["open"]:
             return _vote_on(state["open"]["id"], voter)
@@ -534,12 +590,13 @@ def admin_suggestions(status: Status = "pending", user: str = Depends(require_au
 @app.post("/api/admin/suggestions/{suggestion_id}/approve")
 def approve(suggestion_id: int, user: str = Depends(require_auth)):
     suggestion = _get_or_404(suggestion_id)
+    playlist_id = _playlist_id()
     # Najpierw atomowa zmiana statusu, dopiero potem YouTube: przy dwóch równoczesnych
     # kliknięciach tylko jedno przejdzie, więc utwór nie trafi na playlistę dwa razy.
     if not store.transition(suggestion_id, ("pending",), "approved", user=user):
         raise HTTPException(status_code=409, detail="Ta propozycja nie czeka już na decyzję")
     try:
-        ytm.client().add_playlist_items(PLAYLIST_ID, [suggestion["video_id"]])
+        ytm.client().add_playlist_items(playlist_id, [suggestion["video_id"]])
     except Exception:
         logger.exception("Nie udało się dodać %s do playlisty", suggestion["video_id"])
         store.transition(suggestion_id, ("approved",), "pending")
@@ -653,6 +710,10 @@ def sync_history():
     if not approved:
         return 0
     history = ytm.client().get_history()
+    # get_history() grupuje wpisy po dniu w polu "played" jako tekst ("Today", "Yesterday"...).
+    # Język tych etykiet wybiera ytmusicapi (YTMusic(language=...), domyślnie "en"), a nie język
+    # konta Google. Jeśli ktoś zmieni język w ytm.client(), trzeba zmienić też ten napis,
+    # inaczej synchronizacja po cichu nic nie oznaczy.
     played_today = {h.get("videoId") for h in history if h.get("played") == "Today"}
     remove = store.get_settings()["remove_when_played"]
     marked = 0
@@ -687,14 +748,15 @@ def sync_history_now(user: str = Depends(require_auth)):
 
 @app.delete("/api/clear-playlist")
 def clear_playlist(user: str = Depends(require_auth)):
+    playlist_id = _playlist_id()
     try:
-        playlist = ytm.client().get_playlist(PLAYLIST_ID, limit=None)
+        playlist = ytm.client().get_playlist(playlist_id, limit=None)
         tracks = playlist.get("tracks", [])
 
         if not tracks:
             return {"message": "Playlista jest już pusta.", "removed": 0}
 
-        ytm.client().remove_playlist_items(PLAYLIST_ID, tracks)
+        ytm.client().remove_playlist_items(playlist_id, tracks)
 
         return {
             "message": "Playlista została wyczyszczona.",

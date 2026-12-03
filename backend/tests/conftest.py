@@ -22,6 +22,7 @@ os.environ.update({
     "database": TEST_DB_NAME or "",
     "port": os.getenv("TEST_DB_PORT", "3306"),
     "jwt_secret": "test-secret-not-for-production-0123456789abcdef",
+    "playlist_id": "test-playlist",
     "gorka_api_url": "",
 })
 

@@ -96,14 +96,18 @@ def get_voter(voter_id):
 def set_station(voter_id, is_station):
     with cursor() as cur:
         cur.execute("UPDATE voters SET is_station = %s WHERE id = %s", (int(is_station), voter_id))
-        return cur.rowcount == 1
 
 
 def link_gorka(voter, gorka_id, display_name):
     """Zwraca id głosującego przypisanego do konta Górka.
 
-    Jeśli ta przeglądarka była anonimowa (i nie jest stanowiskiem w pokoju),
-    jej głosy i propozycje przechodzą na konto, żeby jedna osoba nie głosowała dwa razy.
+    Konto Górki to osobny wiersz w voters (gorka_id ustawione). Zwrócone id trafia do nowego
+    tokenu ucznia, który ZASTĘPUJE token tej przeglądarki (frontend: api.js switchToAccount).
+
+    Jeśli ta przeglądarka była anonimowa, jej głosy i propozycje przechodzą na konto, żeby jedna
+    osoba nie głosowała dwa razy (raz anonimowo, raz z konta). Stanowiska w pokoju radia nie
+    scalamy: z tej przeglądarki korzysta wiele osób, więc jej głosy nie należą do ucznia, który
+    akurat się zalogował. Po wylogowaniu stanowisko wraca do swojego tokenu i swoich głosów.
     """
     with cursor() as cur:
         cur.execute("SELECT id FROM voters WHERE gorka_id = %s FOR UPDATE", (gorka_id,))
@@ -158,7 +162,18 @@ def count_submitted_today(voter_id):
 # --- propozycje ---
 
 def video_states(video_ids, voter_id, cooldown_days):
-    """Dla każdego video_id: otwarta propozycja, czy grane niedawno, czy odrzucone wczoraj/dziś, czy zablokowane."""
+    """Stan każdego utworu z listy, jednym zapytaniem (dla wyników wyszukiwania i suggest()).
+
+    Zwraca {video_id: {
+        "open": None albo {id, video_id, status, votes, voted_by_me} otwartej propozycji
+                (pending/approved; najwyżej jedna dzięki indeksowi open_video_id),
+        "played_recently": zagrane w ciągu cooldown_days (ustawienie replay_cooldown_days),
+        "rejected_recently": odrzucone w ciągu ostatniej doby (stałe 1 dzień, celowo nie
+                konfigurowalne: tylko żeby nie zgłaszać od razu tego samego),
+        "blocked": video_id jest na blockliście (wykonawców sprawdza main._artist_blocked),
+    }}
+    main._describe() zamienia to na pole "state" dla frontendu.
+    """
     states = {
         vid: {"open": None, "played_recently": False, "rejected_recently": False, "blocked": False}
         for vid in video_ids
@@ -312,7 +327,20 @@ def list_by_status(status, limit=200):
 def transition(suggestion_id, from_statuses, to_status, user=None, reason=None):
     """Zmienia status tylko z dozwolonych stanów. Zwraca True, jeśli coś się zmieniło.
 
-    Powrót do kolejki może rzucić IntegrityError, gdy ten sam utwór jest już otwarty.
+    Maszyna stanów propozycji (dozwolone przejścia wybierają endpointy w main.py):
+
+        pending  -> approved   approve()       (cofane do pending, gdy YouTube odmówi)
+        pending  -> rejected   reject(); ban_submitter() robi to samo własnym UPDATE w ban_voter()
+        approved -> rejected   reject()        (utwór znika też z playlisty)
+        pending  -> played     mark_played()
+        approved -> played     mark_played(), sync_history()
+        rejected -> pending    requeue()
+        played   -> pending    requeue()
+
+    "Otwarte" są pending i approved. UPDATE z warunkiem na obecny status jest atomowy, więc przy
+    dwóch równoczesnych kliknięciach tylko jedno się powiedzie (drugie dostaje False).
+    Powrót do kolejki może rzucić IntegrityError: kolumna open_video_id (schema.sql) ma unikalny
+    indeks, więc nie da się otworzyć drugiej propozycji tego samego utworu, gdy jedna już czeka.
     """
     sets = ["status = %s"]
     params = [to_status]

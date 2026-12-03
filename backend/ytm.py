@@ -1,3 +1,10 @@
+"""Klienci YouTube Music (ytmusicapi), tworzeni leniwie przy pierwszym użyciu.
+
+browser.json (ścieżka w yt_auth_file) to zapis nagłówków zalogowanej sesji Google właściciela
+playlisty radia, łącznie z ciasteczkami. Daje pełny dostęp do tego konta YouTube, więc nigdy
+nie commituj go ani nie wysyłaj. Do pracy lokalnej użyj osobnego konta i testowej playlisty.
+Instrukcja tworzenia pliku: https://ytmusicapi.readthedocs.io/en/stable/setup/browser.html
+"""
 import os
 
 from ytmusicapi import YTMusic
@@ -30,7 +37,11 @@ def public_client():
 
 
 def remove_from_playlist(playlist_id, video_id):
-    """Usuwa wszystkie wystąpienia utworu z playlisty. Zwraca False, jeśli go tam nie było."""
+    """Usuwa wszystkie wystąpienia utworu z playlisty. Zwraca False, jeśli go tam nie było.
+
+    remove_playlist_items() potrzebuje setVideoId, a nie samego videoId: to id konkretnego
+    wpisu na playliście (ten sam utwór dodany dwa razy ma dwa różne setVideoId).
+    """
     playlist = client().get_playlist(playlist_id, limit=None)
     tracks = [
         {"videoId": t["videoId"], "setVideoId": t["setVideoId"]}

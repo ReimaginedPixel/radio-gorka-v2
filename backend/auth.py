@@ -27,6 +27,13 @@ if len(JWT_SECRET) < _MIN_SECRET_LENGTH or JWT_SECRET.strip().lower() in _KNOWN_
         f"Generate one with: {_GENERATE_HINT}"
     )
 
+# Dwa rodzaje tokenów, oba podpisane tym samym jwt_secret i rozróżniane polem "typ":
+# - typ=admin: token DJ-a z login(), krótki (jwt_ttl_hours), sub = login z tabeli users.
+#   auth() przy KAŻDYM zapytaniu sprawdza, czy konto nadal istnieje, więc usunięcie DJ-a z bazy
+#   odbiera mu dostęp od razu, bez czekania na wygaśnięcie tokenu.
+# - typ=voter: anonimowa tożsamość przeglądarki ucznia z POST /api/session (albo konta Górki),
+#   długa (voter_token_ttl_days), sub = voters.id. Dostaje ją każdy gość, więc nie może dawać
+#   żadnych uprawnień poza głosowaniem i proponowaniem.
 JWT_ALGORITHM = "HS256"
 TOKEN_TTL_HOURS = int(os.getenv("jwt_ttl_hours", 12))
 VOTER_TOKEN_TTL_DAYS = int(os.getenv("voter_token_ttl_days", 180))
