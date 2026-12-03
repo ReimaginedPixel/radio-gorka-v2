@@ -44,7 +44,7 @@ DJ-e mają pełną kontrolę: nic nie trafia na playlistę bez ich zgody. Dzienn
 
 ## Wymagania
 
-- Node.js 18+
+- Node.js 20.19+ albo 22.12+ (wymaga tego Vite 8)
 - Python 3.10+
 - MySQL 5.7+ albo MariaDB 10.2+
 
@@ -64,7 +64,8 @@ backend/
 ├── create_admin.py    # Dodawanie konta administratora
 ├── tests/             # Testy pytest (wymagają testowej bazy)
 ├── browser.json       # Poświadczenia YouTube Music (nie w repo)
-└── requirements.txt
+├── requirements.txt   # Zależności aplikacji
+└── requirements-dev.txt  # + pytest do testów
 ```
 
 **Tożsamość ucznia.** Przy pierwszej wizycie przeglądarka dostaje anonimowy token (`POST /api/session`), wysyłany potem w nagłówku `X-Voter-Token`. Jedna przeglądarka to jeden głos na utwór. Token ucznia nigdy nie działa jako token admina.
@@ -89,14 +90,13 @@ frontend/src/
 ├── api.js               # Axios + sesja przeglądarki ucznia
 ├── format.js            # Formatowanie czasu, odmiana „głos/głosy/głosów”, odświeżanie
 ├── style.css            # Tailwind + neonowe efekty
-├── components/          # SongRow, VoteButton, StatusChip, GoalMeter
+├── components/          # SongRow, VoteButton, StatusChip, GoalMeter, GitHubButton
 └── page/
     ├── Home.vue         # Wyszukiwarka, kolejka, moje prośby, zagrane dziś
     ├── AdminPanel.vue   # Logowanie i panel DJ-a
     ├── admin/           # Zakładki panelu: Inbox, Do zagrania, Historia, Statystyki, Ustawienia
     ├── Screen.vue       # Ekran kioskowy dla pokoju radia
-    ├── 404.vue
-    └── GitHubButton.vue
+    └── 404.vue
 ```
 
 ---
@@ -124,8 +124,8 @@ Wszystkie zmienne są opisane w [`backend/.env.example`](backend/.env.example). 
   ```bash
   python -c "import secrets; print(secrets.token_urlsafe(48))"
   ```
-- `playlist_id` i `yt_auth_file`: playlista YouTube i plik z poświadczeniami do niej (domyślnie `browser.json`).
-- `allowed_origins`, `site_url`: adresy frontendu.
+- `playlist_id` i `yt_auth_file`: playlista YouTube i plik z poświadczeniami do niej (domyślnie `browser.json`). Bez `playlist_id` wyszukiwanie i głosowanie działają, ale zatwierdzanie zwraca błąd. Do testów załóż własną playlistę na osobnym koncie Google, nigdy nie używaj playlisty radia.
+- `allowed_origins`, `site_url`: adresy frontendu. Puste `site_url` oznacza, że kod QR na `/ekran` wskazuje adres, pod którym otwarto ekran.
 - `gorka_api_url`, `gorka_api_key`, `gorka_login_path`: logowanie przez Górkę (puste = wyłączone).
 - `enable_docs=1` włącza interaktywną dokumentację API pod `/docs`. Na produkcji zostaw `0`.
 
@@ -147,13 +147,11 @@ uvicorn main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-
 ```
 Nie używaj `--forwarded-allow-ips='*'`, jeśli port backendu jest dostępny bezpośrednio z internetu: wtedy każdy może podać fałszywe IP w nagłówku `X-Forwarded-For`.
 
-**Przejście ze starej wersji:** wcześniej propozycje trafiały od razu na playlistę YouTube. Teraz playlista zawiera tylko zatwierdzone utwory, a prośby są w bazie. Po aktualizacji możesz wyczyścić playlistę w Ustawienia, Strefa niebezpieczna.
-
 ### Testy
 
 Testy potrzebują pustej bazy MySQL/MariaDB (YouTube jest zastąpione atrapą):
 ```bash
-pip install pytest
+pip install -r requirements-dev.txt
 TEST_DB_NAME=radio_gorka_test TEST_DB_USER=user TEST_DB_PASSWORD=haslo pytest tests
 ```
 Bez `TEST_DB_NAME` testy są pomijane.
@@ -210,7 +208,8 @@ Endpointy ucznia wymagają nagłówka `X-Voter-Token: {token z /api/session}`.
 | POST | `/api/admin/suggestions/{id}/requeue` | Przywróć do kolejki |
 | POST | `/api/admin/suggestions/{id}/ban-submitter` | Zablokuj autora |
 | GET / PUT | `/api/admin/settings` | Ustawienia (limity, cel dnia, prośby otwarte...) |
-| GET / POST / DELETE | `/api/admin/blocklist` | Blocklista utworów i wykonawców |
+| GET / POST | `/api/admin/blocklist` | Blocklista utworów i wykonawców: lista, dodanie |
+| DELETE | `/api/admin/blocklist/{id}` | Usuń wpis z blocklisty |
 | POST | `/api/admin/station` | Oznacz przeglądarkę jako stanowisko w pokoju |
 | GET | `/api/admin/stats` | Statystyki |
 | POST | `/api/admin/sync-history` | Oznacz zagrane na podstawie historii YouTube |
@@ -231,10 +230,9 @@ Błąd bezpieczeństwa zgłaszaj prywatnie do opiekunów repozytorium, a nie w p
 
 ---
 
-## Przyszłe rozbudowy
+## Archiwum
 
-- Osobna playlista eventowa (dyskoteki)
-- Powiadomienia (Discord/Telegram bot)
+Stare notatki (przejście z poprzedniej wersji, dawna lista pomysłów) są w [`docs/archive/`](docs/archive/).
 
 ---
 
