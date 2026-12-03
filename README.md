@@ -9,15 +9,13 @@ System próśb muzycznych dla szkolnego radia. Uczniowie proponują utwory z You
 
 **Strona główna:** [radiogorka.pl](https://radiogorka.pl)
 
-**API docs:** [frog02-20689.wykr.es/docs](https://frog02-20689.wykr.es/docs)
-
 ## Jak to działa
 
 1. **Uczeń** (telefon albo komputer w pokoju radia) wyszukuje utwór i klika **Zaproponuj**. Jeśli ktoś już go zaproponował, kliknięcie dodaje głos zamiast duplikatu.
 2. Wszyscy widzą **Kolejkę** posortowaną według głosów i mogą głosować (jeden głos na utwór na przeglądarkę albo konto).
 3. W zakładce **Moje prośby** uczeń widzi status: Czeka na DJ-a, Zatwierdzone, Zagrane albo Odrzucone (z powodem).
 4. **DJ** w panelu ma **Inbox** posortowany według głosów: Zatwierdź (utwór trafia na playlistę YouTube, z której gra radio), Odrzuć (szybkie powody), a potem **Zagrane**.
-5. **Ekran w pokoju** (`/ekran`) pokazuje kod QR do strony, top prośby, co dziś zagrano na prośbę i licznik dziennego celu.
+5. **Ekran w pokoju** (`/ekran`) pokazuje kod QR do strony, top prośby zatwierdzone przez DJ-a, co dziś zagrano na prośbę i licznik dziennego celu.
 
 DJ-e mają pełną kontrolę: nic nie trafia na playlistę bez ich zgody. Dzienny cel („Dziś zagrane prośby: 2 / 3”) jest widoczny dla wszystkich, więc łatwo zobaczyć, że prośby naprawdę lecą.
 
@@ -115,46 +113,39 @@ source venv/bin/activate  # Linux/Mac
 pip install -r requirements.txt
 ```
 
-Plik `.env` w `backend/`:
-```env
-domain=localhost
-username=twoj_user
-password=twoje_haslo
-database=radio_gorka
-port=3306
-
-# Wymagane: długi losowy sekret do podpisywania JWT (aplikacja nie wystartuje bez niego)
-jwt_secret=zmien_na_dlugi_losowy_ciag
-# Opcjonalne:
-jwt_ttl_hours=12
-voter_token_ttl_days=180
-# Lista dozwolonych originów CORS (oddzielone przecinkami)
-allowed_origins=http://localhost:5173,https://radiogorka.pl
-# Playlista YouTube, na którą trafiają zatwierdzone prośby
-playlist_id=PLJhSTAItRjxJl8f9mcHenCKVotPkSDFVB
-# Adres strony pokazywany jako kod QR na /ekran
-site_url=https://radiogorka.pl
-# Limity zapytań na minutę: na przeglądarkę, na IP (cała szkoła ma zwykle jedno IP), nowe sesje na IP
-rate_limit=30
-rate_limit_ip=300
-session_rate_limit=120
-# Co ile sekund sprawdzać historię YouTube (gdy włączone w panelu)
-history_sync_interval=60
-# Logowanie uczniów przez Górka API (puste = wyłączone)
-gorka_api_url=
-gorka_api_key=
-gorka_login_path=/login
+Konfiguracja jest w `backend/.env`. Skopiuj szablon i uzupełnij go:
+```bash
+cp .env.example .env
 ```
+Wszystkie zmienne są opisane w [`backend/.env.example`](backend/.env.example). Najważniejsze:
+
+- `domain`, `username`, `password`, `database`, `port`: połączenie z MySQL/MariaDB.
+- `jwt_secret`: wymagany, co najmniej 32 losowe znaki. Backend nie wystartuje z pustym ani słabym sekretem. Wygeneruj go tak:
+  ```bash
+  python -c "import secrets; print(secrets.token_urlsafe(48))"
+  ```
+- `playlist_id` i `yt_auth_file`: playlista YouTube i plik z poświadczeniami do niej (domyślnie `browser.json`).
+- `allowed_origins`, `site_url`: adresy frontendu.
+- `gorka_api_url`, `gorka_api_key`, `gorka_login_path`: logowanie przez Górkę (puste = wyłączone).
+- `enable_docs=1` włącza interaktywną dokumentację API pod `/docs`. Na produkcji zostaw `0`.
+
+Nigdy nie commituj `.env`, `browser.json` ani innych plików z hasłami. Są w `.gitignore`, ale kopie o innych nazwach też trzymaj poza repo.
 
 Tabele tworzą się same przy starcie. Pierwsze konto administratora:
 ```bash
 python create_admin.py dj
 ```
 
-Uruchomienie:
+Uruchomienie lokalnie (z automatycznym przeładowaniem):
 ```bash
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn main:app --port 8000 --reload
 ```
+
+Na produkcji bez `--reload`. Jeśli backend stoi za reverse proxy (np. subdomeną wykr.es), uruchom go z `--proxy-headers` i adresem proxy w `--forwarded-allow-ips`. Bez tego limity zapytań widzą wszystkich jako jedno IP proxy, więc jedna osoba może zablokować logowanie i nowe sesje wszystkim:
+```bash
+uvicorn main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=<IP proxy>
+```
+Nie używaj `--forwarded-allow-ips='*'`, jeśli port backendu jest dostępny bezpośrednio z internetu: wtedy każdy może podać fałszywe IP w nagłówku `X-Forwarded-For`.
 
 **Przejście ze starej wersji:** wcześniej propozycje trafiały od razu na playlistę YouTube. Teraz playlista zawiera tylko zatwierdzone utwory, a prośby są w bazie. Po aktualizacji możesz wyczyścić playlistę w Ustawienia, Strefa niebezpieczna.
 
@@ -180,10 +171,14 @@ Build produkcyjny:
 npm run build
 ```
 
-`.env` (opcjonalne):
-```env
-VITE_API_URL=https://frog02-20689.wykr.es/api
+Adres API ustawiasz w `frontend/.env`:
+```bash
+cp .env.example .env
 ```
+```env
+VITE_API_URL=http://localhost:8000/api
+```
+Przy buildzie produkcyjnym ustaw `VITE_API_URL` na adres swojego backendu.
 
 ### Ekran w pokoju radia
 
@@ -221,7 +216,18 @@ Endpointy ucznia wymagają nagłówka `X-Voter-Token: {token z /api/session}`.
 | POST | `/api/admin/sync-history` | Oznacz zagrane na podstawie historii YouTube |
 | DELETE | `/api/clear-playlist` | Wyczyść playlistę YouTube |
 
-Dokumentacja interaktywna: **https://frog02-20689.wykr.es/docs**
+Dokumentacja interaktywna jest pod `/docs`, gdy w `.env` ustawisz `enable_docs=1` (np. lokalnie: http://localhost:8000/docs).
+
+---
+
+## Bezpieczeństwo i moderacja
+
+- **Ekran w pokoju** (`/api/board`) pokazuje tylko utwory zatwierdzone przez DJ-a. Tytuł i wykonawcę wpisuje autor filmu na YouTube, więc niesprawdzona prośba mogłaby wyświetlić na telewizorze dowolny tekst.
+- **Tryb anonimowy** nie daje twardych gwarancji. Nową sesję przeglądarki może założyć każdy, więc blokada autora i „jeden głos na przeglądarkę” da się obejść, czyszcząc dane strony. Limity per IP to utrudniają, ale nie wykluczają. Jeśli szkoła potrzebuje skutecznych blokad, włącz logowanie przez Górkę i ustaw `max_per_day_anon` na 0 w panelu.
+- **Logowanie DJ-ów i przez Górkę** ma limit nieudanych prób na login (domyślnie w oknie 15 minut), niezależny od tokenu przeglądarki. Udane logowania nie są liczone.
+- **Limity zapytań** są trzymane w pamięci procesu. Restart je zeruje, a kilka workerów uvicorna ma osobne liczniki.
+
+Błąd bezpieczeństwa zgłaszaj prywatnie do opiekunów repozytorium, a nie w publicznym issue.
 
 ---
 
