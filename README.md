@@ -78,7 +78,7 @@ Zrzuty pochodzą z prawdziwego frontendu z atrapą API. Dane (głosy, inicjały,
 Potrzebujesz:
 
 - Node.js 20.19+ albo 22.12+ (tego wymaga Vite 8, Node 18 nie zadziała),
-- Python 3.10+,
+- Python 3.11+ (tego wymaga FastAPI 0.165),
 - MariaDB albo MySQL. Sprawdzone tylko na MariaDB 10.11. Schemat używa kolumny generowanej `STORED` z indeksem `UNIQUE`, które według dokumentacji obsługują MySQL 5.7+ i MariaDB 10.2+, ale na tych wersjach nikt tego nie testował.
 
 Do pracy lokalnej nie potrzebujesz konta Google: wyszukiwanie, głosowanie i panel działają bez `browser.json`. Plik jest potrzebny dopiero do zatwierdzania (dodawanie na playlistę).
@@ -178,7 +178,7 @@ Wyłączone, dopóki nie ustawisz `gorka_api_url`. To nie jest OIDC: uczeń wpis
 
 ### Komputer w pokoju radia
 
-Na komputerze w pokoju zaloguj się raz do panelu i w zakładce **Ustawienia** kliknij **Oznacz jako stanowisko w pokoju**. Dostaje wyższy limit, bo korzysta z niej wiele osób, a uczeń zalogowany tam przez Górkę jest wylogowywany po 3 minutach bezczynności. Na telewizorze otwórz `/ekran` i włącz pełny ekran (F11).
+Na komputerze w pokoju zaloguj się raz do panelu i w zakładce **Ustawienia** kliknij **Oznacz jako stanowisko w pokoju**. Ta przeglądarka dostaje wyższy limit, bo korzysta z niej wiele osób, a uczeń zalogowany tam przez Górkę jest wylogowywany po 3 minutach bezczynności. Na telewizorze otwórz `/ekran` i włącz pełny ekran (F11).
 
 ### Wdrożenie
 
