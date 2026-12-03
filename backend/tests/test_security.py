@@ -70,6 +70,13 @@ def test_admin_login_failures_limited_per_username(client, main_module, admin):
     assert client.post("/api/login", json={"username": "inny", "password": "x"}).status_code == 401
 
 
+def test_too_long_password_is_a_normal_failure(client, admin):
+    # bcrypt 5 rzuca ValueError dla haseł > 72 bajtów; ma wyjść 401, a nie 500.
+    for username in ("dj", "nie-ma-takiego"):
+        res = client.post("/api/login", json={"username": username, "password": "a" * 100})
+        assert res.status_code == 401
+
+
 def test_successful_admin_logins_are_not_throttled_by_failures(client, admin):
     good = {"username": "dj", "password": "haslo123"}
     for _ in range(25):

@@ -44,16 +44,21 @@ _DUMMY_HASH = bcrypt.hashpw(b"radio-gorka-dummy-password", bcrypt.gensalt())
 
 
 def login(username, password):
+    password_bytes = password.encode("utf-8")
+    # bcrypt 5 rzuca ValueError dla haseł dłuższych niż 72 bajty (byłby błąd 500 zamiast 401).
+    # Takie hasło i tak nie mogło zostać zapisane przez create_admin.py, więc to zwykła porażka.
+    if len(password_bytes) > 72:
+        return False
     conn = get_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT password FROM users WHERE username = %s", (username,))
         user = cursor.fetchone()
         if user is None:
-            bcrypt.checkpw(password.encode("utf-8"), _DUMMY_HASH)
+            bcrypt.checkpw(password_bytes, _DUMMY_HASH)
             return False
         hashed = user[0].encode("utf-8") if isinstance(user[0], str) else user[0]
-        if bcrypt.checkpw(password.encode("utf-8"), hashed):
+        if bcrypt.checkpw(password_bytes, hashed):
             return jwt.encode(
                 {
                     "sub": username,
