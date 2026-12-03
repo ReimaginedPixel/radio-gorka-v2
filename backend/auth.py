@@ -8,15 +8,32 @@ from db import get_connection
 
 load_dotenv()
 
+_GENERATE_HINT = 'python -c "import secrets; print(secrets.token_urlsafe(48))"'
+# Wartości z README/przykładów i starej historii repo. Każdy, kto czyta publiczne repo,
+# może nimi podpisać token admina, więc z takim sekretem backend nie wystartuje.
+_KNOWN_WEAK_SECRETS = {"zmien_na_dlugi_losowy_ciag", "secret", "changeme", "zmien_mnie", "jwt_secret"}
+_MIN_SECRET_LENGTH = 32
+
 JWT_SECRET = os.getenv("jwt_secret")
 if not JWT_SECRET:
     raise RuntimeError(
-        "Missing 'jwt_secret' environment variable. Set a long random value in backend/.env"
+        f"Missing 'jwt_secret' environment variable. Generate one with: {_GENERATE_HINT}"
+    )
+# Tokeny głosujących dostaje każdy anonimowy gość, więc krótki sekret da się złamać offline
+# (znane pary treść + podpis HS256) i podrobić token DJ-a.
+if len(JWT_SECRET) < _MIN_SECRET_LENGTH or JWT_SECRET.strip().lower() in _KNOWN_WEAK_SECRETS:
+    raise RuntimeError(
+        f"'jwt_secret' is too weak (min {_MIN_SECRET_LENGTH} random characters). "
+        f"Generate one with: {_GENERATE_HINT}"
     )
 
 JWT_ALGORITHM = "HS256"
 TOKEN_TTL_HOURS = int(os.getenv("jwt_ttl_hours", 12))
 VOTER_TOKEN_TTL_DAYS = int(os.getenv("voter_token_ttl_days", 180))
+
+# Hash porównywany, gdy loginu nie ma w bazie, żeby czas odpowiedzi nie zdradzał,
+# które loginy DJ-ów istnieją (bcrypt trwa ok. 200 ms, brak konta byłby natychmiastowy).
+_DUMMY_HASH = bcrypt.hashpw(b"radio-gorka-dummy-password", bcrypt.gensalt())
 
 
 def login(username, password):
@@ -26,6 +43,7 @@ def login(username, password):
         cursor.execute("SELECT password FROM users WHERE username = %s", (username,))
         user = cursor.fetchone()
         if user is None:
+            bcrypt.checkpw(password.encode("utf-8"), _DUMMY_HASH)
             return False
         hashed = user[0].encode("utf-8") if isinstance(user[0], str) else user[0]
         if bcrypt.checkpw(password.encode("utf-8"), hashed):
@@ -50,7 +68,8 @@ def auth(token):
         return None
 
     # Tokeny głosujących są podpisane tym samym sekretem, więc nigdy nie mogą przejść jako admin.
-    if data.get("typ") == "voter":
+    # Sprawdzamy typ pozytywnie: przechodzi tylko to, co wystawił login().
+    if data.get("typ") != "admin":
         return None
 
     username = data.get("sub")

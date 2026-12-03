@@ -47,8 +47,18 @@ def _request_login(username, password):
 
 
 def _parse_user(data, username):
+    if not isinstance(data, dict):
+        raise ValueError("Odpowiedź Górka API nie jest obiektem")
+    # Wiele API odpowiada 200 z {"success": false} na złe hasło. Bez tego sprawdzenia
+    # każdy mógłby zalogować się jako dowolny uczeń.
+    if data.get("success") is False or data.get("ok") is False:
+        return None
     user = data.get("user") if isinstance(data.get("user"), dict) else data
-    user_id = user.get("id") or user.get("user_id") or user.get("login") or username
+    # Tożsamość musi przyjść z serwera. Nie bierzemy loginu wpisanego przez użytkownika,
+    # bo wtedy odpowiedź bez danych użytkownika też dawałaby dostęp do cudzego konta.
+    user_id = user.get("id") or user.get("user_id") or user.get("login")
+    if not user_id:
+        raise ValueError("Brak identyfikatora użytkownika w odpowiedzi Górka API")
     name = (
         user.get("name")
         or " ".join(p for p in (user.get("first_name"), user.get("last_name")) if p)

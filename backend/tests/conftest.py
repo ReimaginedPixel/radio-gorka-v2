@@ -102,8 +102,10 @@ def yt(main_module):
     main_module._rate_state.clear()
     fake = FakeYT()
     ytm._client = fake
+    ytm._public_client = fake
     yield fake
     ytm._client = None
+    ytm._public_client = None
 
 
 @pytest.fixture

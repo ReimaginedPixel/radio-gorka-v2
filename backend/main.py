@@ -2,8 +2,9 @@ import asyncio
 import logging
 import os
 import re
+import threading
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -43,7 +44,15 @@ async def lifespan(app):
         task.cancel()
 
 
-app = FastAPI(lifespan=lifespan)
+# Interaktywna dokumentacja (/docs, /redoc, /openapi.json) tylko gdy enable_docs=1, np. lokalnie.
+# Na produkcji to gotowa konsola do skryptowego spamowania logowania i głosów.
+_DOCS_ON = os.getenv("enable_docs", "0") == "1"
+app = FastAPI(
+    lifespan=lifespan,
+    docs_url="/docs" if _DOCS_ON else None,
+    redoc_url="/redoc" if _DOCS_ON else None,
+    openapi_url="/openapi.json" if _DOCS_ON else None,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -134,26 +143,95 @@ def require_voter(x_voter_token: str = Header(None)):
 _RATE_LIMIT = int(os.getenv("rate_limit", 30))
 # Cała szkoła wychodzi zwykle z jednego IP, więc limit per IP jest dużo wyższy niż per przeglądarka.
 _RATE_LIMIT_IP = int(os.getenv("rate_limit_ip", 300))
+# Głosy i propozycje z jednego IP łącznie. Sesje są darmowe, więc bez tego N tokenów = N x rate_limit.
+_RATE_LIMIT_IP_ACTIONS = int(os.getenv("rate_limit_ip_actions", 600))
 _RATE_WINDOW = 60
+# Okno dla nieudanych logowań: dłuższe niż minuta, żeby zgadywanie haseł było naprawdę wolne.
+_FAIL_WINDOW = 15 * 60
+_LOGIN_RATE_LIMIT_IP = int(os.getenv("login_rate_limit_ip", 200))
+_LOGIN_FAIL_LIMIT = int(os.getenv("login_fail_limit", 10))
+_LOGIN_FAIL_LIMIT_USER = int(os.getenv("login_fail_limit_user", 100))
+_GORKA_RATE_LIMIT_IP = int(os.getenv("gorka_rate_limit_ip", 30))
+_GORKA_FAIL_LIMIT = int(os.getenv("gorka_fail_limit", 5))
+_GORKA_FAIL_LIMIT_USER = int(os.getenv("gorka_fail_limit_user", 20))
 # Best-effort in-memory limiter; not shared across workers/restarts.
-_rate_state = defaultdict(list)
+_rate_state = defaultdict(deque)
+# Endpointy synchroniczne działają w puli wątków, a sprzątanie iteruje po słowniku.
+_rate_lock = threading.Lock()
+_SWEEP_EVERY_S = 60
+_last_sweep = 0.0
+
+
+def _too_many():
+    return HTTPException(status_code=429, detail="Zbyt wiele żądań, spróbuj ponownie później")
+
+
+def _client_ip(request: Request):
+    # Za reverse proxy to jest IP proxy, chyba że uvicorn działa z --proxy-headers (patrz README).
+    return request.client.host if request.client else "unknown"
+
+
+def _sweep(now):
+    """Usuwa wygasłe klucze, żeby tysiące jednorazowych tokenów nie zapychały pamięci."""
+    global _last_sweep
+    if now - _last_sweep < _SWEEP_EVERY_S:
+        return
+    _last_sweep = now
+    cutoff = now - _FAIL_WINDOW
+    for key in [k for k, hits in _rate_state.items() if not hits or hits[-1] < cutoff]:
+        del _rate_state[key]
+
+
+def _check(bucket, key, limit, window=_RATE_WINDOW, record=True):
+    now = time.time()
+    with _rate_lock:
+        _sweep(now)
+        hits = _rate_state[(bucket, key)]
+        cutoff = now - window
+        while hits and hits[0] < cutoff:
+            hits.popleft()
+        if len(hits) >= limit:
+            raise _too_many()
+        if record:
+            hits.append(now)
 
 
 def rate_limit(request: Request, bucket: str, voter=None, limit=None):
     if voter:
-        key = f"voter:{voter['id']}"
-        limit = limit or _RATE_LIMIT
+        _check(bucket, f"voter:{voter['id']}", limit or _RATE_LIMIT)
     else:
-        key = f"ip:{request.client.host if request.client else 'unknown'}"
-        limit = limit or _RATE_LIMIT_IP
-    now = time.time()
-    hits = _rate_state[(bucket, key)]
-    cutoff = now - _RATE_WINDOW
-    while hits and hits[0] < cutoff:
-        hits.pop(0)
-    if len(hits) >= limit:
-        raise HTTPException(status_code=429, detail="Zbyt wiele żądań, spróbuj ponownie później")
-    hits.append(now)
+        _check(bucket, f"ip:{_client_ip(request)}", limit or _RATE_LIMIT_IP)
+
+
+def rate_limit_ip(request: Request, bucket: str, limit=None):
+    """Limit per IP niezależny od tokenu głosującego (tokeny może mieć każdy, ile chce)."""
+    _check(f"{bucket}:ip", f"ip:{_client_ip(request)}", limit or _RATE_LIMIT_IP)
+
+
+class FailureGuard:
+    """Limit nieudanych logowań na login, a nie na IP ani token.
+
+    Liczy tylko porażki: udane logowanie nic nie kosztuje, a zgadywanie hasła jednego konta
+    jest wolne bez względu na liczbę tokenów czy adresów. Klucz (IP, login) blokuje atakującego,
+    nie całą szkołę; łączny limit na login zatrzymuje atak z wielu adresów naraz.
+    """
+
+    def __init__(self, request: Request, prefix: str, username: str, per_ip_user: int, per_user: int):
+        user = username.strip().lower()[:200]
+        self.keys = (
+            (f"{prefix}_fail", f"{_client_ip(request)}|{user}", per_ip_user),
+            (f"{prefix}_fail_user", user, per_user),
+        )
+
+    def check(self):
+        for bucket, key, limit in self.keys:
+            _check(bucket, key, limit, window=_FAIL_WINDOW, record=False)
+
+    def record_failure(self):
+        now = time.time()
+        with _rate_lock:
+            for bucket, key, _ in self.keys:
+                _rate_state[(bucket, key)].append(now)
 
 
 # --- reguły propozycji ---
@@ -212,7 +290,7 @@ def _vote_on(suggestion_id, voter):
 
 def _fetch_song(video_id):
     try:
-        song = ytm.client().get_song(video_id)
+        song = ytm.public_client().get_song(video_id)
     except Exception:
         raise HTTPException(status_code=400, detail="Nieprawidłowe ID utworu")
     details = (song or {}).get("videoDetails")
@@ -271,7 +349,7 @@ def search(query: str, request: Request, voter=Depends(optional_voter)):
     if len(query) > 200:
         raise HTTPException(status_code=400, detail="Za długie zapytanie")
     try:
-        search_results = ytm.client().search(query)
+        search_results = ytm.public_client().search(query)
     except Exception:
         raise HTTPException(status_code=502, detail="Błąd wyszukiwania w YouTube Music")
 
@@ -301,6 +379,7 @@ def search(query: str, request: Request, voter=Depends(optional_voter)):
 @app.post("/api/suggestions")
 def suggest(data: SuggestionIn, request: Request, voter=Depends(require_voter)):
     rate_limit(request, "suggest", voter)
+    rate_limit_ip(request, "actions", _RATE_LIMIT_IP_ACTIONS)
     settings = store.get_settings()
     if not settings["requests_open"]:
         raise HTTPException(status_code=403, detail="Propozycje są teraz zamknięte")
@@ -335,7 +414,12 @@ def suggest(data: SuggestionIn, request: Request, voter=Depends(require_voter)):
         raise HTTPException(status_code=403, detail="Ten wykonawca jest zablokowany przez administratorów")
 
     try:
-        suggestion_id = store.insert_suggestion(video_id, title, artist, duration, voter["id"])
+        suggestion_id = store.insert_suggestion(video_id, title, artist, duration, voter["id"], daily_limit=limit)
+    except store.DailyLimitReached:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Wykorzystano dzienny limit propozycji ({limit}). Nadal możesz głosować na kolejkę.",
+        )
     except pymysql.IntegrityError:
         # Ktoś dodał ten sam utwór w tej samej chwili, więc liczymy to jako głos.
         state = store.video_states([video_id], voter["id"], settings["replay_cooldown_days"])[video_id]
@@ -348,12 +432,14 @@ def suggest(data: SuggestionIn, request: Request, voter=Depends(require_voter)):
 @app.post("/api/suggestions/{suggestion_id}/vote")
 def vote(suggestion_id: int, request: Request, voter=Depends(require_voter)):
     rate_limit(request, "vote", voter)
+    rate_limit_ip(request, "actions", _RATE_LIMIT_IP_ACTIONS)
     return _vote_on(suggestion_id, voter)
 
 
 @app.delete("/api/suggestions/{suggestion_id}/vote")
 def unvote(suggestion_id: int, request: Request, voter=Depends(require_voter)):
     rate_limit(request, "vote", voter)
+    rate_limit_ip(request, "actions", _RATE_LIMIT_IP_ACTIONS)
     store.remove_vote(suggestion_id, voter["id"])
     suggestion = store.get_suggestion(suggestion_id, voter["id"])
     if not suggestion:
@@ -374,7 +460,10 @@ def board():
         "requests_open": settings["requests_open"],
         "site_url": SITE_URL,
         "goal": {"played_today": played_count, "daily_goal": settings["daily_goal"]},
-        "queue": store.list_queue(None, limit=8),
+        # Publiczny ekran pokazuje tylko utwory zatwierdzone przez DJ-a. Tytuł i wykonawca
+        # pochodzą od autora filmu na YouTube, więc niesprawdzona propozycja mogłaby wyświetlić
+        # na telewizorze w szkole dowolny tekst (np. obelgę albo dane ucznia).
+        "queue": store.list_queue(None, limit=8, statuses=("approved",)),
         "played": played,
     }
 
@@ -384,11 +473,17 @@ def gorka_login(data: GorkaLoginIn, request: Request, voter=Depends(require_vote
     rate_limit(request, "gorka", voter, limit=10)
     if not gorka.enabled():
         raise HTTPException(status_code=404, detail="Logowanie przez Górkę jest wyłączone")
+    # Tokeny głosujących są darmowe, więc limit per token nie chroni haseł uczniów:
+    # dokładamy limit per IP i limit porażek per login Górki.
+    rate_limit_ip(request, "gorka", _GORKA_RATE_LIMIT_IP)
+    failures = FailureGuard(request, "gorka", data.username, _GORKA_FAIL_LIMIT, _GORKA_FAIL_LIMIT_USER)
+    failures.check()
     try:
         user = gorka.verify(data.username, data.password)
     except gorka.GorkaUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e))
     if user is None:
+        failures.record_failure()
         # 400 a nie 401: 401 frontend traktuje jako wygasłą sesję przeglądarki.
         raise HTTPException(status_code=400, detail="Błędny login lub hasło Górki")
     name = f"{user.name} ({user.school_class})" if user.school_class else user.name
@@ -400,9 +495,14 @@ def gorka_login(data: GorkaLoginIn, request: Request, voter=Depends(require_vote
 
 @app.post("/api/login")
 def login(data: LoginData, request: Request):
-    rate_limit(request, "login", limit=20)
+    # Hojny limit per IP (cała szkoła ma jedno IP, więc niski limit pozwalał jednemu uczniowi
+    # zablokować logowanie wszystkim DJ-om) plus właściwa ochrona: limit porażek per login.
+    rate_limit(request, "login", limit=_LOGIN_RATE_LIMIT_IP)
+    failures = FailureGuard(request, "login", data.username, _LOGIN_FAIL_LIMIT, _LOGIN_FAIL_LIMIT_USER)
+    failures.check()
     token = auth.login(data.username, data.password)
     if token is False:
+        failures.record_failure()
         raise HTTPException(status_code=401, detail="Błędny login lub hasło")
     return {"token": token}
 
@@ -434,15 +534,16 @@ def admin_suggestions(status: Status = "pending", user: str = Depends(require_au
 @app.post("/api/admin/suggestions/{suggestion_id}/approve")
 def approve(suggestion_id: int, user: str = Depends(require_auth)):
     suggestion = _get_or_404(suggestion_id)
-    if suggestion["status"] != "pending":
+    # Najpierw atomowa zmiana statusu, dopiero potem YouTube: przy dwóch równoczesnych
+    # kliknięciach tylko jedno przejdzie, więc utwór nie trafi na playlistę dwa razy.
+    if not store.transition(suggestion_id, ("pending",), "approved", user=user):
         raise HTTPException(status_code=409, detail="Ta propozycja nie czeka już na decyzję")
     try:
         ytm.client().add_playlist_items(PLAYLIST_ID, [suggestion["video_id"]])
     except Exception:
         logger.exception("Nie udało się dodać %s do playlisty", suggestion["video_id"])
+        store.transition(suggestion_id, ("approved",), "pending")
         raise HTTPException(status_code=502, detail="Nie udało się dodać utworu do playlisty YouTube")
-    if not store.transition(suggestion_id, ("pending",), "approved", user=user):
-        raise HTTPException(status_code=409, detail="Ta propozycja nie czeka już na decyzję")
     return {"success": True}
 
 

@@ -199,9 +199,26 @@ def blocked_artists():
         return {row["value"].strip().lower() for row in cur.fetchall()}
 
 
-def insert_suggestion(video_id, title, artist, duration_seconds, voter_id):
-    """Dodaje propozycję i od razu głos autora. Rzuca IntegrityError, gdy utwór jest już w kolejce."""
+class DailyLimitReached(Exception):
+    pass
+
+
+def insert_suggestion(video_id, title, artist, duration_seconds, voter_id, daily_limit=None):
+    """Dodaje propozycję i od razu głos autora. Rzuca IntegrityError, gdy utwór jest już w kolejce.
+
+    Z daily_limit rzuca DailyLimitReached, gdy głosujący wykorzystał dzienny limit.
+    """
     with cursor() as cur:
+        if daily_limit is not None:
+            # Blokada wiersza głosującego do końca transakcji: równoległe zapytania tej samej
+            # przeglądarki czekają tu po kolei, więc nie przeskoczą limitu (check-then-insert).
+            cur.execute("SELECT id FROM voters WHERE id = %s FOR UPDATE", (voter_id,))
+            cur.execute(
+                "SELECT COUNT(*) AS c FROM suggestions WHERE submitted_by = %s AND created_at >= CURDATE()",
+                (voter_id,),
+            )
+            if cur.fetchone()["c"] >= daily_limit:
+                raise DailyLimitReached()
         cur.execute(
             "INSERT INTO suggestions (video_id, title, artist, duration_seconds, submitted_by) "
             "VALUES (%s, %s, %s, %s, %s)",
@@ -250,13 +267,14 @@ def remove_vote(suggestion_id, voter_id):
         )
 
 
-def list_queue(voter_id, limit=100):
+def list_queue(voter_id, limit=100, statuses=("pending", "approved")):
+    placeholders = ", ".join(["%s"] * len(statuses))
     with cursor() as cur:
         cur.execute(
             f"SELECT {_PUBLIC_COLUMNS}, {_VOTES}, {_VOTED_BY}, (s.submitted_by = %s) AS mine "
-            "FROM suggestions s WHERE s.status IN ('pending', 'approved') "
+            f"FROM suggestions s WHERE s.status IN ({placeholders}) "
             "ORDER BY votes DESC, s.created_at ASC LIMIT %s",
-            (voter_id, voter_id, limit),
+            (voter_id, voter_id, *statuses, limit),
         )
         return _bools(cur.fetchall(), "voted_by_me", "mine")
 
