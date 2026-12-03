@@ -1,22 +1,17 @@
 <template>
-  <div class="min-h-screen flex flex-col items-center justify-center py-12 px-4 relative overflow-hidden" style="background-color: #0d0d2b;">
-    
+  <div class="min-h-screen flex flex-col items-center justify-center py-12 px-4 relative overflow-hidden bg-retro-bg">
     <div class="relative z-10 text-center flex flex-col items-center gap-6">
-      <h1 class="text-5xl md:text-6xl font-bold" style="font-family: 'Orbitron', sans-serif; color: #39FF14; text-shadow: 0 0 20px #39FF14;">
+      <h1 class="text-5xl md:text-6xl font-bold neon-text">
         404
       </h1>
 
-      <p class="text-xl md:text-2xl font-semibold" style="font-family: 'Orbitron', sans-serif; color: #FF1493;">
-        Adrian Zandberg ukradł ci stronę
+      <p class="text-xl md:text-2xl font-semibold font-orbitron text-retro-pink">
+        Tej strony nie ma na naszej fali
       </p>
 
-      <div class="neon-box rounded-lg overflow-hidden" style="box-shadow: 0px 0px 30px 5px #FF1493;">
-        <img
-          src="https://media1.tenor.com/m/4Fyirtecr1MAAAAC/wkurwiony-zandberg-zandberg.gif"
-          alt="zandberg nuh uh"
-          class="w-72 h-auto rounded-lg"
-        />
-      </div>
+      <p class="text-lg text-retro-cyan max-w-md">
+        Adres jest błędny albo strona została przeniesiona. Wróć na stronę główną i zaproponuj utwór.
+      </p>
 
       <router-link
         to="/"
@@ -27,6 +22,6 @@
       </router-link>
     </div>
 
-    <p class="mt-10 relative z-10" style="color: #FF1493;">© Radio Górka</p>
+    <p class="mt-10 relative z-10 text-retro-pink">© Radio Górka</p>
   </div>
 </template>
