@@ -259,7 +259,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import api, { errorMessage, leaveAccount, switchToAccount } from '../api'
 import { formatTime, startPolling, votesWord } from '../format'
-import GitHubButton from './GitHubButton.vue'
+import GitHubButton from '../components/GitHubButton.vue'
 import GoalMeter from '../components/GoalMeter.vue'
 import SongRow from '../components/SongRow.vue'
 import StatusChip from '../components/StatusChip.vue'
@@ -272,7 +272,14 @@ const STATE_LABELS = {
   too_long: 'Za długie',
 }
 
-// Na wspólnym komputerze w pokoju konto wylogowuje się samo po chwili bezczynności.
+// Automatyczne wylogowanie na wspólnym komputerze w pokoju radia.
+// Po zalogowaniu przez Górkę token przeglądarki zamienia się na token konta (api.js
+// switchToAccount), a /me zwraca is_station dla KONTA, czyli false. Dlatego w chwili logowania
+// zapisujemy w localStorage (STATION_FLAG), czy logowanie było na stanowisku. Flaga przetrwa
+// odświeżenie strony, więc onMounted może ponownie uzbroić licznik. armStationLogout() startuje
+// licznik od nowa, a listener pointerdown wywołuje go przy każdym kliknięciu, więc licznik
+// mierzy bezczynność. Po STATION_LOGOUT_MS logoutGorka() wywołuje leaveAccount(), które
+// przywraca token stanowiska, i usuwa flagę.
 const STATION_LOGOUT_MS = 3 * 60 * 1000
 const STATION_FLAG = 'voter_prev_station'
 

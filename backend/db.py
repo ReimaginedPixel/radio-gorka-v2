@@ -37,12 +37,20 @@ def cursor():
 
 
 def _schema_statements():
+    """Dzieli schema.sql na pojedyncze polecenia.
+
+    Celowo prosto: usuwa linie zaczynające się od "--" i tnie po ";". Nie obsługuje średnika
+    w napisie ani komentarza na końcu linii z poleceniem, więc w schema.sql trzymaj się tego stylu.
+    """
     with open(SCHEMA_PATH, encoding="utf-8") as f:
         lines = [line for line in f if not line.strip().startswith("--")]
     return [s.strip() for s in "".join(lines).split(";") if s.strip()]
 
 
 def init_db():
+    # schema.sql to jedyny "system migracji": same CREATE TABLE IF NOT EXISTS. Na istniejącej
+    # bazie nowa kolumna albo indeks dopisany do CREATE TABLE NIE zostanie dodany. Taką zmianę
+    # trzeba dodatkowo wykonać ręcznie (ALTER TABLE) i opisać w PR.
     with cursor() as cur:
         for statement in _schema_statements():
             cur.execute(statement)

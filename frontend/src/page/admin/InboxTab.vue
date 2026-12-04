@@ -112,6 +112,9 @@ const { notify, onError, refreshSummary } = inject('admin')
 
 const items = ref([])
 const loading = ref(false)
+// selected i busy to Sety, które zawsze PODMIENIAMY na nowe (new Set(...)), a nie zmieniamy
+// w miejscu. ref() nie śledzi add()/delete() na zwykłym Secie trzymanym w .value, więc
+// mutacja nie odświeżyłaby checkboxów ani przycisków.
 const selected = ref(new Set())
 const busy = ref(new Set())
 const bulkBusy = ref(false)
@@ -208,6 +211,9 @@ const banSubmitter = async (item) => {
   refreshSummary()
 }
 
+// Akcja na zaznaczonych. allSettled, a nie all: jedna nieudana prośba (np. zatwierdzona
+// równolegle przez innego DJ-a, 409) nie może zatrzymać reszty. Z listy znikają tylko te,
+// które się udały.
 const bulk = async (action) => {
   bulkBusy.value = true
   const chosen = items.value.filter((i) => selected.value.has(i.id))
@@ -225,6 +231,8 @@ const bulk = async (action) => {
 let stopPolling = null
 onMounted(() => {
   load()
+  // Odświeżanie wstrzymane, gdy DJ wpisuje powód odrzucenia albo trwa akcja zbiorcza:
+  // nowa lista podmieniłaby wiersze pod kursorem i zamknęła formularz.
   stopPolling = startPolling(() => {
     if (rejecting.value === null && !bulkBusy.value) load()
   }, 20000)

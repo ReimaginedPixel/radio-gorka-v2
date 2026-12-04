@@ -1,7 +1,7 @@
 <template>
   <button
     type="button"
-    :disabled="disabled || busy"
+    :disabled="busy"
     :aria-pressed="voted"
     :title="voted ? 'Cofnij głos' : 'Zagłosuj'"
     class="rounded-lg px-3 py-2 flex items-center gap-2 font-orbitron text-sm transition border min-w-[84px] justify-center disabled:opacity-50"
@@ -21,7 +21,6 @@
 defineProps({
   votes: { type: Number, default: 0 },
   voted: { type: Boolean, default: false },
-  disabled: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
 })
 

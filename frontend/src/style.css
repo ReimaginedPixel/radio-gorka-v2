@@ -5,26 +5,15 @@
   --color-retro-bg: #0d0d2b;
   --color-retro-bg-secondary: #1a1a2e;
   --color-retro-pink: #FF1493;
-  --color-retro-pink-light: #FF69B4;
   --color-retro-green: #39FF14;
-  --color-retro-green-dark: #00FF00;
   --color-retro-cyan: #00FFFF;
   --color-retro-gold: #FFD700;
   --color-retro-silver: #C0C0C0;
-  --color-retro-bronze: #964B00;
 
-  --font-pixel: 'VT323', monospace;
   --font-orbitron: 'Orbitron', sans-serif;
 }
 
 @layer base {
-  :root {
-    --color-bg: #0d0d2b;
-    --color-bg-secondary: #1a1a2e;
-    --color-text: #FF1493;
-    --color-accent: #39FF14;
-  }
-
   html {
     color-scheme: dark;
   }
@@ -35,28 +24,6 @@
     color: #FF1493;
     padding: 15px;
     margin: 0;
-  }
-}
-
-@keyframes neon-pulse {
-  0%, 100% { 
-    box-shadow: 0 0 5px #39FF14, 0 0 10px #39FF14, 0 0 20px #39FF14;
-  }
-  50% { 
-    box-shadow: 0 0 10px #39FF14, 0 0 20px #39FF14, 0 0 40px #39FF14;
-  }
-}
-
-@keyframes neon-flicker {
-  0%, 19%, 21%, 23%, 25%, 54%, 56%, 100% {
-    text-shadow: 
-      0 0 4px #39FF14,
-      0 0 11px #39FF14,
-      0 0 19px #39FF14,
-      0 0 40px #39FF14;
-  }
-  20%, 24%, 55% {
-    text-shadow: none;
   }
 }
 

@@ -86,8 +86,12 @@ import GoalMeter from '../components/GoalMeter.vue'
 
 const REFRESH_MS = 10000
 
+// Ekran kioskowy (/ekran). /api/board jest publiczne i nie wymaga logowania z założenia:
+// telewizor w pokoju radia nie ma sesji DJ-a, a backend wysyła tu tylko utwory zatwierdzone.
 const board = ref(null)
 const offline = ref(false)
+// SVG kodu QR generuje lokalnie biblioteka qrcode z site_url, więc v-html w szablonie jest
+// bezpieczne: nie wstawiamy tam żadnego tekstu z API ani od uczniów.
 const qrSvg = ref('')
 
 const siteUrl = computed(() => board.value?.site_url || window.location.origin)

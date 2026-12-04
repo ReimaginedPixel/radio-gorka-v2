@@ -22,6 +22,7 @@ os.environ.update({
     "database": TEST_DB_NAME or "",
     "port": os.getenv("TEST_DB_PORT", "3306"),
     "jwt_secret": "test-secret-not-for-production-0123456789abcdef",
+    "playlist_id": "test-playlist",
     "gorka_api_url": "",
 })
 
@@ -102,8 +103,10 @@ def yt(main_module):
     main_module._rate_state.clear()
     fake = FakeYT()
     ytm._client = fake
+    ytm._public_client = fake
     yield fake
     ytm._client = None
+    ytm._public_client = None
 
 
 @pytest.fixture

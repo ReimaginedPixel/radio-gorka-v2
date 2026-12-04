@@ -157,6 +157,18 @@ def test_approve_failure_keeps_pending(client, yt, new_voter, admin):
     assert admin_list(client, admin)[0]["status"] == "pending"
 
 
+def test_approve_without_playlist_id_keeps_pending(client, yt, new_voter, admin, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "PLAYLIST_ID", "")
+    yt.add_song(SONG, "Piosenka")
+    suggestion_id = suggest(client, new_voter()).json()["suggestion"]["id"]
+
+    assert client.post(f"/api/admin/suggestions/{suggestion_id}/approve", headers=admin).status_code == 503
+    assert admin_list(client, admin)[0]["status"] == "pending"
+    assert yt.playlist == []
+
+
 def test_played_removes_from_playlist_and_counts_for_goal(client, yt, new_voter, admin):
     yt.add_song(SONG, "Piosenka")
     suggestion_id = suggest(client, new_voter()).json()["suggestion"]["id"]
